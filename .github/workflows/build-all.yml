@@ -1,0 +1,79 @@
+name: Build multi-device package (NRO + Sysmodule NSP)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:latest
+      env:
+        DEVKITPRO: /opt/devkitpro
+        DEVKITA64: /opt/devkitpro/devkitA64
+        PATH: /opt/devkitpro/devkitA64/bin:/opt/devkitpro/tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify toolchain
+        run: |
+          aarch64-none-elf-gcc --version
+          ls "$DEVKITPRO/libnx/include/switch.h" && echo "libnx found"
+          which elf2nro && which nacptool && which build_pfs0
+
+      - name: Build NRO plugin (V1, unchanged)
+        run: |
+          make -C switch-parental-timer clean 2>/dev/null || true
+          make -C switch-parental-timer
+
+      - name: Build sysmodule NSP (v2.1 multi-device)
+        run: |
+          make -C switch-pctltcp-remoteandlocal clean 2>/dev/null || true
+          make -C switch-pctltcp-remoteandlocal
+
+      - name: Verify outputs
+        run: |
+          ls -lh switch-parental-timer/parental_control_manager.nro
+          ls -lh switch-pctltcp-remoteandlocal/pctltcp-sysmodule.nsp
+
+      - name: Package SD card layout
+        run: |
+          TID=010000000000BD23
+          mkdir -p "out/atmosphere/contents/$TID/flags" out/switch/pctltcp-sysmodule
+          cp switch-parental-timer/parental_control_manager.nro out/switch/
+          cp switch-pctltcp-remoteandlocal/pctltcp-sysmodule.nsp "out/atmosphere/contents/$TID/exefs.nsp"
+          cp switch-pctltcp-remoteandlocal/toolbox.json "out/atmosphere/contents/$TID/"
+          touch "out/atmosphere/contents/$TID/flags/boot2.flag"
+          cp switch-pctltcp-remoteandlocal/tunnel.conf.example out/switch/pctltcp-sysmodule/tunnel.conf.example
+          echo "--- package ---"
+          find out -type f | sort
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: switch-multi-device
+          path: out/
+          retention-days: 30
+
+      - name: Create release on tag
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            switch-parental-timer/parental_control_manager.nro
+            switch-pctltcp-remoteandlocal/pctltcp-sysmodule.nsp
+          body: |
+            Switch 家长控制 v2.1 多设备版
+            - NRO 本机工具（未改动，官方 CI 构建）
+            - sysmodule NSP（心跳自动上报电池批号派生的 device_id）
+            - 一个服务器同时管理多台设备
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
